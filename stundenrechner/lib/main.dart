@@ -12,12 +12,10 @@ class MyApp extends StatelessWidget {
     return MaterialApp(
       title: 'Arbeitszeit Rechner Universal',
       theme: ThemeData(
-        // Basis-Theme: Indigo
         primarySwatch: Colors.indigo,
-        // Globaler Button-Stil mit weißer Schrift für bessere Lesbarkeit
         elevatedButtonTheme: ElevatedButtonThemeData(
           style: ElevatedButton.styleFrom(
-            foregroundColor: Colors.white, // Vordegrundfarbe (Schrift) auf Weiß setzen
+            foregroundColor: Colors.white,
             backgroundColor: Colors.indigo,
           ),
         ),
@@ -38,12 +36,12 @@ class TimeManagerTabs extends StatelessWidget {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Text('⏱️ Arbeitszeit Rechner', style: TextStyle(color: Colors.white)), // Weiße Schrift auf dunklem App-Bar-Hintergrund
+          title: const Text('⏱️ Arbeitszeit Rechner', style: TextStyle(color: Colors.white)),
           backgroundColor: Theme.of(context).primaryColor,
           bottom: const TabBar(
-            labelColor: Colors.white, // Aktiver Tab-Text Weiß
-            unselectedLabelColor: Colors.white70, // Inaktiver Tab-Text etwas heller Weiß
-            indicatorColor: Colors.white, // Unterstrich Weiß
+            labelColor: Colors.white,
+            unselectedLabelColor: Colors.white70,
+            indicatorColor: Colors.white,
             tabs: [
               Tab(text: 'Parser (Rohdaten)', icon: Icon(Icons.analytics)),
               Tab(text: 'Manuelle Eingabe', icon: Icon(Icons.edit_note)),
@@ -61,24 +59,118 @@ class TimeManagerTabs extends StatelessWidget {
   }
 }
 
+// --- Pausenregel-Logik (Unverändert) ---
+class PauseLogic {
+  
+  // Definition der Schwellenwerte in Minuten
+  static const int H_5_50 = 330; // 5.5h
+  static const int H_5_75 = 345; // 5.75h
+  static const int H_7_00 = 420; // 7.0h
+  static const int H_7_25 = 435; // 7.25h
+  static const int H_9_00 = 540; // 9.0h
+  static const int H_9_50 = 570; // 9.50h
 
-// --- Tab 1: Zeitstempel-Parser ---
+  static const int R_15_MIN = 15;
+  static const int R_30_MIN = 30;
+  static const int R_60_MIN = 60;
+
+  static int _durationToMinutes(Duration duration) {
+    return duration.inMinutes;
+  }
+
+  // PRÄZISE BERECHNUNG DER ERFORDERLICHEN MINDESTPAUSE
+  static Duration calculateMinimumRequiredBreak(Duration totalWorkDuration) {
+    final workMinutes = _durationToMinutes(totalWorkDuration);
+    int requiredBreakMinutes = 0;
+
+    if (workMinutes <= H_5_50) {
+      requiredBreakMinutes = 0;
+    } else if (workMinutes <= H_5_75) {
+      requiredBreakMinutes = workMinutes - H_5_50;
+    } else if (workMinutes <= H_7_00) {
+      requiredBreakMinutes = R_15_MIN;
+    } else if (workMinutes <= H_7_25) {
+      requiredBreakMinutes = R_15_MIN + (workMinutes - H_7_00);
+    } else if (workMinutes <= H_9_00) {
+      requiredBreakMinutes = R_30_MIN;
+    } else if (workMinutes <= H_9_50) {
+      requiredBreakMinutes = R_30_MIN + (workMinutes - H_9_00);
+    } else { 
+      requiredBreakMinutes = R_60_MIN;
+    }
+    
+    // Sicherstellen, dass die Mindestanforderungen der Stufen nicht unterschritten werden
+    if (workMinutes > H_7_25 && workMinutes <= H_9_00) {
+      requiredBreakMinutes = R_30_MIN;
+    }
+    if (workMinutes > H_5_75 && workMinutes <= H_7_00) {
+      requiredBreakMinutes = R_15_MIN;
+    }
+    
+    return Duration(minutes: requiredBreakMinutes);
+  }
+
+  static Map<String, Duration> calculateNetWorkTime({
+    required Duration totalWork,
+    required Duration totalBreak,
+  }) {
+    final requiredBreak = calculateMinimumRequiredBreak(totalWork);
+    
+    Duration deduction = Duration.zero;
+
+    if (totalBreak < requiredBreak) {
+      deduction = requiredBreak - totalBreak;
+    }
+    
+    final netWorkTime = totalWork - deduction;
+    
+    return {
+      'netWorkTime': netWorkTime,
+      'requiredBreak': requiredBreak,
+      'deduction': deduction,
+    };
+  }
+
+  static String formatAdjustment(Duration deduction, Duration requiredBreak) {
+    if (deduction == Duration.zero) {
+      return '✔ Genommen >= Erforderlich (${_formatDuration(requiredBreak)})';
+    }
+    
+    final sign = 'Fehlend: -';
+    return '$sign ${_formatDuration(deduction)} (Erf.: ${_formatDuration(requiredBreak)})';
+  }
+
+  static String _formatDuration(Duration duration) {
+    final absDuration = duration.abs();
+    final h = absDuration.inHours.toString().padLeft(2, '0');
+    final m = (absDuration.inMinutes % 60).toString().padLeft(2, '0');
+    final s = (absDuration.inSeconds % 60).toString().padLeft(2, '0');
+    return '$h:$m:$s';
+  }
+}
+
+
+// --- Tab 1: Zeitstempel-Parser (mit Spracherkennung) ---
 class TimeLogParser extends StatefulWidget {
   const TimeLogParser({super.key});
-
   @override
   State<TimeLogParser> createState() => _TimeLogParserState();
 }
 
 class _TimeLogParserState extends State<TimeLogParser> {
+  // Englische Beispiel-Daten für den Test
   final TextEditingController _logController = TextEditingController(
     text: 
-    'Kommen oder Gehen01.01.2026\n08:00:00\nGebuchtKommen oder Gehen01.01.2026\n12:00:00\nGebuchtKommen oder Gehen01.01.2026\n13:00:00\nGebucht\nGebuchtKommen oder Gehen01.01.2026\n17:00:00\nGebucht'
+    'Clock-in/-out08.01.2026\n06:44:07\nPostedClock-in/-out08.01.2026\n12:27:55\nPostedClock-in/-out08.01.2026\n12:53:05\nPosted'
   );
   
   String _totalWorkTime = '00:00:00';
   String _totalBreakTime = '00:00:00';
+  String _netWorkTime = '00:00:00';
+  String _pauseAdjustment = '---'; 
   String _statusMessage = 'Bereit zur Analyse.';
+  Duration _requiredBreak = Duration.zero; 
+  String _language = 'N/A'; // Zeigt erkannte Sprache an
 
   @override
   void dispose() {
@@ -98,14 +190,33 @@ class _TimeLogParserState extends State<TimeLogParser> {
     if (rawLogs.isEmpty) {
       setState(() {
         _statusMessage = 'Bitte Zeitstempel einfügen.';
-        _totalWorkTime = '00:00:00';
-        _totalBreakTime = '00:00:00';
+        _totalWorkTime = '00:00:00'; _totalBreakTime = '00:00:00'; _netWorkTime = '00:00:00'; _pauseAdjustment = '---'; _requiredBreak = Duration.zero;
       });
       return;
     }
 
-    final logEntries = rawLogs.split('Gebucht').where((e) => e.isNotEmpty).toList();
+    // NEUE LOGIK: Sprachenerkennung und Festlegung des Trennzeichens
+    final germanDelimiter = 'Gebucht';
+    final englishDelimiter = 'Posted';
+    
+    String delimiter;
+    if (rawLogs.split(englishDelimiter).length > rawLogs.split(germanDelimiter).length) {
+        delimiter = englishDelimiter;
+        _language = 'Englisch';
+    } else if (rawLogs.contains(germanDelimiter)) {
+        delimiter = germanDelimiter;
+        _language = 'Deutsch';
+    } else {
+        // Falls keines der gängigen Muster gefunden wird
+        setState(() {
+          _statusMessage = 'Fehler: Unbekanntes Log-Format. Trennwort "Gebucht" oder "Posted" fehlt.';
+        });
+        return;
+    }
+
+    final logEntries = rawLogs.split(delimiter).where((e) => e.isNotEmpty).toList();
     List<DateTime> timestamps = [];
+    // Das Regex bleibt gleich, da Datum und Uhrzeit im selben Format sind (DD.MM.YYYY und HH:MM:SS)
     final regex = RegExp(r'(\d{2}\.\d{2}\.\d{4})\n(\d{2}:\d{2}:\d{2})');
 
     for (var entry in logEntries) {
@@ -117,7 +228,6 @@ class _TimeLogParserState extends State<TimeLogParser> {
         final dateParts = dateStr.split('.');
         if (dateParts.length == 3) {
            final isoDateStr = '${dateParts[2]}-${dateParts[1]}-${dateParts[0]} $timeStr';
-           
            try {
              timestamps.add(DateTime.parse(isoDateStr.replaceAll(' ', 'T')));
            } catch (e) {
@@ -132,8 +242,9 @@ class _TimeLogParserState extends State<TimeLogParser> {
 
     timestamps.sort((a, b) => a.compareTo(b));
     
+    // Block bis zur aktuellen Zeit
     if (timestamps.length % 2 != 0) {
-      final now = DateTime.now();
+      final now = DateTime.now(); 
       final lastTimestamp = timestamps.isNotEmpty ? timestamps.last : now;
 
       if (now.isAfter(lastTimestamp)) {
@@ -160,19 +271,24 @@ class _TimeLogParserState extends State<TimeLogParser> {
         totalBreak += duration;
       }
     }
+    
+    final results = PauseLogic.calculateNetWorkTime(
+      totalWork: totalWork,
+      totalBreak: totalBreak,
+    );
 
     setState(() {
       _totalWorkTime = _formatDuration(totalWork);
       _totalBreakTime = _formatDuration(totalBreak);
+      _netWorkTime = _formatDuration(results['netWorkTime']!);
+      _requiredBreak = results['requiredBreak']!;
+      _pauseAdjustment = PauseLogic.formatAdjustment(results['deduction']!, _requiredBreak);
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    // Farbe für den Berechnungs-Button (Dunkel -> Weiße Schrift)
     final calculateButtonColor = Colors.indigo.shade700;
-    
-    // Helle Farbe für Status-Boxen
     final statusBoxColor = Colors.indigo.shade50; 
     
     return SingleChildScrollView(
@@ -181,17 +297,17 @@ class _TimeLogParserState extends State<TimeLogParser> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(
-            'Modus A: Fügen Sie Ihre Zeitstempel-Rohdaten ein. Der Rechner analysiert die abwechselnden Kommen/Gehen-Blöcke und schließt den letzten offenen Block mit der aktuellen Systemzeit.',
-            style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade900), // Dunkle Schrift auf hellem Hintergrund
+            'Modus A: Analysiert Rohdaten (Deutsch: "Gebucht" oder Englisch: "Posted"). Aktuell erkannt: $_language',
+            style: TextStyle(fontStyle: FontStyle.italic, color: Colors.indigo.shade800, fontWeight: FontWeight.bold),
           ),
           const SizedBox(height: 10),
           TextField(
             controller: _logController,
             maxLines: 8,
-            style: const TextStyle(color: Colors.black), // Dunkle Schrift im Textfeld
+            style: const TextStyle(color: Colors.black),
             decoration: const InputDecoration(
               labelText: 'Rohdaten (Kommen/Gehen-Logs)',
-              hintText: 'Kommen oder Gehen08.01.2026\n06:44:07\nGebucht...',
+              hintText: 'Kommen oder Gehen08.01.2026\n06:44:07\nGebucht / Clock-in/-out08.01.2026...\nPosted',
               border: OutlineInputBorder(),
             ),
           ),
@@ -202,13 +318,26 @@ class _TimeLogParserState extends State<TimeLogParser> {
             label: const Text('Zeitblöcke analysieren und berechnen'),
             style: ElevatedButton.styleFrom(
               backgroundColor: calculateButtonColor,
-              foregroundColor: Colors.white, // Explizit Weiß für dunklen Hintergrund
+              foregroundColor: Colors.white,
               padding: const EdgeInsets.symmetric(vertical: 15),
             ),
           ),
           const SizedBox(height: 20),
           
-          // Status/Hinweis-Box (Hell -> Dunkle Schrift)
+          _buildResultCard(title: 'Gesamte Arbeitszeit (Brutto)', time: _totalWorkTime, icon: Icons.timer, color: Colors.blue.shade600),
+          const SizedBox(height: 10),
+          _buildResultCard(title: 'Gestempelte Pausenzeit', time: _totalBreakTime, icon: Icons.coffee, color: Colors.orange.shade600),
+          const SizedBox(height: 10),
+          _buildResultCard(
+            title: 'Pausenanpassung', 
+            time: _pauseAdjustment, 
+            icon: _pauseAdjustment.contains('Fehlend') ? Icons.warning : Icons.check_circle, 
+            color: _pauseAdjustment.contains('Fehlend') ? Colors.red.shade600 : Colors.green.shade600,
+          ),
+          const SizedBox(height: 10),
+          _buildResultCard(title: 'Netto-Arbeitszeit (Endsumme)', time: _netWorkTime, icon: Icons.work, color: Colors.indigo.shade700),
+          
+          const SizedBox(height: 20),
           Container(
             padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(
@@ -218,21 +347,14 @@ class _TimeLogParserState extends State<TimeLogParser> {
             ),
             child: Text(
               'Status: $_statusMessage',
-              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey.shade900), // Dunkle Schrift
+              style: TextStyle(fontWeight: FontWeight.bold, color: Colors.grey.shade900),
             ),
           ),
-          const SizedBox(height: 20),
-
-          // Ergebnis-Boxen
-          _buildResultCard(title: 'Gesamte Arbeitszeit', time: _totalWorkTime, icon: Icons.work, color: Colors.green.shade600),
-          const SizedBox(height: 10),
-          _buildResultCard(title: 'Gesamte Pausenzeit', time: _totalBreakTime, icon: Icons.coffee, color: Colors.orange.shade600),
         ],
       ),
     );
   }
   
-  // Helper Widget für die Ergebnisdarstellung (Hell -> Dunkle Schrift)
   Widget _buildResultCard({required String title, required String time, required IconData icon, required Color color}) {
     return Card(
       elevation: 2,
@@ -257,10 +379,9 @@ class _TimeLogParserState extends State<TimeLogParser> {
   }
 }
 
-// --- Tab 2: Manuelle Zeileneingabe ---
+// --- Tab 2: Manuelle Zeileneingabe (Unverändert) ---
 class TimeCalculator extends StatefulWidget {
   const TimeCalculator({super.key});
-
   @override
   State<TimeCalculator> createState() => _TimeCalculatorState();
 }
@@ -268,7 +389,10 @@ class TimeCalculator extends StatefulWidget {
 class _TimeCalculatorState extends State<TimeCalculator> {
   final List<TextEditingController> fromControllers = [];
   final List<TextEditingController> toControllers = [];
-  String _totalTime = '00:00:00';
+  String _totalWorkTime = '00:00:00';
+  String _netWorkTime = '00:00:00';
+  String _pauseAdjustment = '---'; 
+  Duration _requiredBreak = Duration.zero;
 
   @override
   void initState() {
@@ -300,7 +424,10 @@ class _TimeCalculatorState extends State<TimeCalculator> {
       toControllers[index].dispose();
       fromControllers.removeAt(index);
       toControllers.removeAt(index);
-      _totalTime = '00:00:00';
+      _totalWorkTime = '00:00:00';
+      _netWorkTime = '00:00:00';
+      _pauseAdjustment = '---';
+      _requiredBreak = Duration.zero;
     });
   }
 
@@ -317,7 +444,8 @@ class _TimeCalculatorState extends State<TimeCalculator> {
   }
 
   void calculateTotalTime() {
-    Duration total = Duration.zero;
+    Duration totalWork = Duration.zero;
+    
     for (int i = 0; i < fromControllers.length; i++) {
       String fromText = fromControllers[i].text.trim();
       String toText = toControllers[i].text.trim();
@@ -335,21 +463,21 @@ class _TimeCalculatorState extends State<TimeCalculator> {
         difference += const Duration(hours: 24); 
       }
       
-      total += difference;
+      totalWork += difference;
     }
-
-    final h = total.inHours.toString().padLeft(2, '0');
-    final m = (total.inMinutes % 60).toString().padLeft(2, '0');
-    final s = (total.inSeconds % 60).toString().padLeft(2, '0');
+    
+    final requiredBreak = PauseLogic.calculateMinimumRequiredBreak(totalWork);
 
     setState(() {
-      _totalTime = '$h:$m:$s';
+      _totalWorkTime = PauseLogic._formatDuration(totalWork);
+      _netWorkTime = _totalWorkTime; 
+      _requiredBreak = requiredBreak;
+      _pauseAdjustment = 'Erforderlich: ${PauseLogic._formatDuration(requiredBreak)}';
     });
   }
 
   @override
   Widget build(BuildContext context) {
-    // Farbe für den Ergebnis-Container (Hell)
     final resultBoxColor = Colors.indigo.shade100;
     
     return Column(
@@ -357,8 +485,8 @@ class _TimeCalculatorState extends State<TimeCalculator> {
         Padding(
           padding: const EdgeInsets.all(16.0),
           child: Text(
-            'Modus B: Manuelle Eingabe von Start- und Endzeiten. Nützlich für die Erfassung einzelner klar definierter Blöcke.',
-            style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade900), // Dunkle Schrift
+            'Modus B: Manuelle Eingabe von Arbeitsblöcken. Es wird die *erforderliche* Mindestpause basierend auf der Gesamt-Arbeitszeit angezeigt. Es können keine Abzüge berechnet werden, da gestempelte Pausen fehlen.',
+            style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey.shade900),
           ),
         ),
         Expanded(
@@ -378,7 +506,7 @@ class _TimeCalculatorState extends State<TimeCalculator> {
                         child: TextField(
                           controller: fromControllers[i],
                           keyboardType: TextInputType.datetime,
-                          style: const TextStyle(color: Colors.black), // Dunkle Schrift
+                          style: const TextStyle(color: Colors.black),
                           decoration: const InputDecoration(
                             labelText: 'Startzeit (HH:MM:SS)',
                             hintText: '08:00:00',
@@ -390,7 +518,7 @@ class _TimeCalculatorState extends State<TimeCalculator> {
                         child: TextField(
                           controller: toControllers[i],
                           keyboardType: TextInputType.datetime,
-                          style: const TextStyle(color: Colors.black), // Dunkle Schrift
+                          style: const TextStyle(color: Colors.black),
                           decoration: const InputDecoration(
                             labelText: 'Endzeit (HH:MM:SS)',
                             hintText: '17:00:30',
@@ -423,7 +551,7 @@ class _TimeCalculatorState extends State<TimeCalculator> {
                       icon: const Icon(Icons.add),
                       label: const Text('Zeile hinzufügen'),
                       style: ElevatedButton.styleFrom(
-                        foregroundColor: Colors.white, // Dunkel -> Weiß
+                        foregroundColor: Colors.white,
                       ),
                     ),
                   ),
@@ -435,14 +563,14 @@ class _TimeCalculatorState extends State<TimeCalculator> {
                       label: const Text('Gesamtzeit berechnen'),
                       style: ElevatedButton.styleFrom(
                         backgroundColor: Colors.indigo.shade700,
-                        foregroundColor: Colors.white, // Dunkel -> Weiß
+                        foregroundColor: Colors.white,
                       ),
                     ),
                   ),
                 ],
               ),
               const SizedBox(height: 20),
-              // Ergebnis-Container (Hell -> Dunkle Schrift)
+              // Ergebnis-Container
               Container(
                 padding: const EdgeInsets.all(12),
                 width: double.infinity,
@@ -451,13 +579,26 @@ class _TimeCalculatorState extends State<TimeCalculator> {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Center(
-                  child: Text(
-                    'Gesamt: $_totalTime h:m:s',
-                    style: TextStyle(
-                      fontSize: 24,
-                      fontWeight: FontWeight.bold,
-                      color: Theme.of(context).primaryColor, // Indogo Text auf Hellblau
-                    ),
+                  child: Column(
+                    children: [
+                      Text(
+                        'Gesamt: $_totalWorkTime h:m:s',
+                        style: TextStyle(
+                          fontSize: 24,
+                          fontWeight: FontWeight.bold,
+                          color: Theme.of(context).primaryColor,
+                        ),
+                      ),
+                      const SizedBox(height: 5),
+                      Text(
+                        'Pausenpflicht: $_pauseAdjustment',
+                        style: TextStyle(
+                          fontSize: 16,
+                          color: Colors.red.shade700,
+                          fontWeight: FontWeight.bold
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
