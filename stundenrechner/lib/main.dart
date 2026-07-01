@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart'; // für Clipboard (Einfügen aus Zwischenablage)
 
 void main() {
   runApp(const MyApp());
@@ -195,49 +196,46 @@ class _TimeLogParserState extends State<TimeLogParser> {
       return;
     }
 
-    // NEUE LOGIK: Sprachenerkennung und Festlegung des Trennzeichens
-    final germanDelimiter = 'Gebucht';
-    final englishDelimiter = 'Posted';
-    
-    String delimiter;
-    if (rawLogs.split(englishDelimiter).length > rawLogs.split(germanDelimiter).length) {
-        delimiter = englishDelimiter;
-        _language = 'Englisch';
-    } else if (rawLogs.contains(germanDelimiter)) {
-        delimiter = germanDelimiter;
-        _language = 'Deutsch';
+    // Zeilenenden vereinheitlichen: Windows (\r\n) und Mac (\r) -> \n.
+    // Ausserdem alle Whitespace-Varianten (Tabs, mehrfache Leerzeilen)
+    // stoeren nicht mehr, da wir die Zeitstempel direkt aus dem Text ziehen.
+    final normalized = rawLogs.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+
+    // Sprache nur zur Anzeige erkennen (nicht mehr fuer das Parsen noetig).
+    if (normalized.contains('Posted')) {
+      _language = 'Englisch';
+    } else if (normalized.contains('Gebucht')) {
+      _language = 'Deutsch';
     } else {
-        // Falls keines der gängigen Muster gefunden wird
-        setState(() {
-          _statusMessage = 'Fehler: Unbekanntes Log-Format. Trennwort "Gebucht" oder "Posted" fehlt.';
-        });
-        return;
+      _language = 'Unbekannt';
     }
 
-    final logEntries = rawLogs.split(delimiter).where((e) => e.isNotEmpty).toList();
-    List<DateTime> timestamps = [];
-    // Das Regex bleibt gleich, da Datum und Uhrzeit im selben Format sind (DD.MM.YYYY und HH:MM:SS)
-    final regex = RegExp(r'(\d{2}\.\d{2}\.\d{4})\n(\d{2}:\d{2}:\d{2})');
+    // ROBUST: Jeden Zeitstempel (Datum + Uhrzeit) direkt aus dem Text ziehen,
+    // egal welche Beschriftungen ("Kommen oder Gehen", "Clock-in/-out",
+    // Kopfzeilen wie "Zeitereignisse"), Tabs oder Leerzeilen dazwischen stehen.
+    // \s+ deckt Zeilenumbruch, Tab und Leerzeichen zwischen Datum und Uhrzeit ab.
+    final regex = RegExp(
+        r'(\d{2})\.(\d{2})\.(\d{4})\s+(\d{2}):(\d{2}):(\d{2})');
+    final matches = regex.allMatches(normalized).toList();
 
-    for (var entry in logEntries) {
-      final match = regex.firstMatch(entry);
-      if (match != null) {
-        final dateStr = match.group(1)!;
-        final timeStr = match.group(2)!;
-        
-        final dateParts = dateStr.split('.');
-        if (dateParts.length == 3) {
-           final isoDateStr = '${dateParts[2]}-${dateParts[1]}-${dateParts[0]} $timeStr';
-           try {
-             timestamps.add(DateTime.parse(isoDateStr.replaceAll(' ', 'T')));
-           } catch (e) {
-             setState(() {
-               _statusMessage = 'Fehler beim Parsen der Zeit: $timeStr';
-             });
-             return;
-           }
-        }
-      }
+    if (matches.isEmpty) {
+      setState(() {
+        _statusMessage =
+            'Fehler: Keine Zeitstempel im Format TT.MM.JJJJ HH:MM:SS gefunden.';
+        _totalWorkTime = '00:00:00'; _totalBreakTime = '00:00:00'; _netWorkTime = '00:00:00'; _pauseAdjustment = '---'; _requiredBreak = Duration.zero;
+      });
+      return;
+    }
+
+    List<DateTime> timestamps = [];
+    for (final m in matches) {
+      final day = int.parse(m.group(1)!);
+      final month = int.parse(m.group(2)!);
+      final year = int.parse(m.group(3)!);
+      final hour = int.parse(m.group(4)!);
+      final minute = int.parse(m.group(5)!);
+      final second = int.parse(m.group(6)!);
+      timestamps.add(DateTime(year, month, day, hour, minute, second));
     }
 
     timestamps.sort((a, b) => a.compareTo(b));
@@ -286,6 +284,37 @@ class _TimeLogParserState extends State<TimeLogParser> {
     });
   }
 
+  // Löscht die Vorschau sofort, fügt den aktuellen Inhalt der Zwischenablage
+  // ein und berechnet direkt die Zeit.
+  Future<void> pasteAndCalculate() async {
+    // 1. Vorschau/aktuellen Inhalt sofort löschen
+    setState(() {
+      _logController.clear();
+      _statusMessage = 'Füge aus Zwischenablage ein ...';
+      _totalWorkTime = '00:00:00';
+      _totalBreakTime = '00:00:00';
+      _netWorkTime = '00:00:00';
+      _pauseAdjustment = '---';
+      _requiredBreak = Duration.zero;
+      _language = 'N/A';
+    });
+
+    // 2. Aktuellen Inhalt der Zwischenablage holen
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final pasted = data?.text ?? '';
+
+    if (pasted.trim().isEmpty) {
+      setState(() {
+        _statusMessage = 'Zwischenablage ist leer – nichts eingefügt.';
+      });
+      return;
+    }
+
+    // 3. Einfügen und 4. direkt berechnen
+    _logController.text = pasted;
+    parseAndCalculate();
+  }
+
   @override
   Widget build(BuildContext context) {
     final calculateButtonColor = Colors.indigo.shade700;
@@ -312,6 +341,17 @@ class _TimeLogParserState extends State<TimeLogParser> {
             ),
           ),
           const SizedBox(height: 20),
+          ElevatedButton.icon(
+            onPressed: pasteAndCalculate,
+            icon: const Icon(Icons.content_paste_go),
+            label: const Text('Einfügen & berechnen (aus Zwischenablage)'),
+            style: ElevatedButton.styleFrom(
+              backgroundColor: Colors.green.shade700,
+              foregroundColor: Colors.white,
+              padding: const EdgeInsets.symmetric(vertical: 15),
+            ),
+          ),
+          const SizedBox(height: 10),
           ElevatedButton.icon(
             onPressed: parseAndCalculate,
             icon: const Icon(Icons.analytics),
